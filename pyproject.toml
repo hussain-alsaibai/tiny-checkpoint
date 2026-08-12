@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tiny-checkpoint"
+version = "0.1.0"
+description = "Zero-dependency checkpoint/suspend/resume for long-running AI agents"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.8"
+authors = [{name = "Hussain AlSaibai", email = "hussain.alsaibai@gmail.com"}]
+keywords = ["checkpoint", "resume", "agent", "ai", "workflow", "persistence", "suspend"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8+",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/hussain-alsaibai/tiny-checkpoint"
+Repository = "https://github.com/hussain-alsaibai/tiny-checkpoint"
+Issues = "https://github.com/hussain-alsaibai/tiny-checkpoint/issues"
+
+[tool.setuptools]
+py-modules = ["tiny_checkpoint"]
+
+[tool.pytest.ini_options]
+testpaths = ["test_tiny_checkpoint.py"]
+addopts = "-ra"
