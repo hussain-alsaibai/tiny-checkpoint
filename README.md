@@ -1,347 +1,158 @@
-# tiny-checkpoint
+# tiny-checkpoint — Resumable State for AI Agents
 
-> Zero-dependency checkpoint / suspend / resume for long-running AI agents.
+> **Zero-dependency crash recovery for AI agents. Checkpoint, resume, rollback — one file.**
 
-`tiny-checkpoint` gives any Python agent loop the ability to **save state at
-arbitrary points**, **resume cleanly after a crash**, **diff snapshots**, and
-**capture dead-letter state when something goes wrong**. No databases, no
-network calls, no third-party packages — just the standard library and a JSON
-file per checkpoint.
+[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](tiny_checkpoint.py)
+[![Version](https://img.shields.io/badge/version-0.1.0-blue)](tiny_checkpoint.py)
+[![Part of the tiny-* ecosystem](https://img.shields.io/badge/tiny--*-ecosystem-purple.svg)](#ecosystem)
 
-It is part of the [`tiny-*`](https://github.com/hussain-alsaibai) ecosystem of
-small, composable building blocks for AI agent runtimes.
-
----
+`tiny-checkpoint` gives AI agents crash-proof persistence. Save state at every step. Resume from the last snapshot after a crash. Rollback to any previous step. Replay events to reconstruct state. Built on stdlib only — no `dill`, no `shelve`, no external dependencies.
 
 ## Why?
 
-Long-running AI agents (bounty hunters, browser automation, code migrators,
-data pipelines) routinely run for minutes or hours. Things that bite:
+AI agents are long-running. They process hundreds of steps, call APIs, write files, and spawn sub-agents. When they crash (OOM, SIGKILL, network timeout), the work is lost — unless you checkpoint.
 
-- **Crashes** — process killed, OOM, network drop, dependency bug.
-- **Re-running from scratch** is wasteful and sometimes unsafe (idempotency
-  violations, side effects in external systems).
-- **Observability** — you want to look back at "what did the agent know at
-  step 17?" without digging through logs.
-- **Human-in-the-loop** — you want to pause, inspect, and resume.
+Existing options:
+- **`dill` / `pickle`** — serializes functions, not just data; crashes on lambdas
+- **`shelve`** — requires a database; no versioning
+- **`joblib`** — machine learning focused; no event replay
+- **`dvc` / `mlflow`** — infra-heavy; overkill for a single agent
 
-`tiny-checkpoint` solves these with one tiny, well-tested file.
+**tiny-checkpoint** is 700 LOC, zero deps, and purpose-built for the agent crash-recovery loop:
 
----
-
-## Features
-
-- 🧠 **State checkpointing** — save any JSON-serializable dict at any time.
-- 🏷️ **Named checkpoints** — many checkpoints per task (`"before_search"`,
-  `"after_step_5"`, etc.).
-- 🔁 **Resume from checkpoint** — restore full state and continue execution.
-- 🤖 **Auto-checkpoint decorator** — `@session.checkpointable()` saves after
-  every step.
-- 🧬 **Incremental diffs** — store only the changed leaves to save space.
-- ⏰ **TTL / expiry** — checkpoints auto-expire after a configurable window.
-- 🛡️ **Atomic JSON writes** — temp file + `os.replace`, so a crash mid-write
-  never produces a corrupt checkpoint.
-- 🪦 **Dead-letter checkpoints** — capture failed state with the original
-  error message before the agent dies.
-- 🔍 **Checkpoint diffs** — compare two snapshots and see what changed using
-  dot-notation paths.
-- 🧵 **Thread-safe** — `RLock` guards the session; the file store serializes
-  per-task.
-- 🔌 **Swappable storage** — `CheckpointStore` is an abstract base; the default
-  `FileCheckpointStore` writes to disk but you can plug in Redis, S3, SQLite,
-  etc.
-- 🪶 **Zero dependencies** — Python 3.8+, standard library only.
-
----
-
-## Installation
-
-```bash
-pip install tiny-checkpoint
+```
+save(state) → crash → load() → continue
 ```
 
-Or just copy `tiny_checkpoint.py` into your project — it's a single file.
+## ✨ Features
 
----
+- **🛡️ Atomic writes** — temp file + rename + fsync, crash-safe
+- **🔒 Cross-process locking** — `fcntl.flock` prevents concurrent corruption
+- **📸 Versioned snapshots** — every save creates an immutable snapshot
+- **⏪ Rollback** — revert to any previous step
+- **📜 Event replay** — append-only log + reducer reconstructs state from events
+- **🧹 Garbage collection** — prune old snapshots, keep the N most recent
+- **📊 Diff between steps** — see exactly what changed between any two snapshots
+- **🏷️ Labels + tags** — mark checkpoints with step names, labels, sources
+- **🔄 Auto-save on SIGTERM/SIGINT** — catches kill signals and saves dirty state
+- **📦 Export/import** — bundle all snapshots for offline replay
+- **⚡ Dirty tracking** — only saves when state actually changed
 
-## Quick start
+## 🚀 Quick Start
 
 ```python
-from tiny_checkpoint import CheckpointSession
+from tiny_checkpoint import Checkpoint
 
-# 1. Create a session for one logical task.
-session = CheckpointSession(
-    task_id="bounty-hunt-123",
-    storage_dir="./checkpoints",
-    ttl=86400,  # 24 hours
-)
+cp = Checkpoint("my_agent.json")
 
-# 2. Save a checkpoint manually before a risky operation.
-session.save(
-    name="before_search",
-    state={
-        "query": "buffer overflow in C++",
-        "page": 1,
-        "results": [],
-        "tools_called": ["web_search", "read_file"],
-    },
-    description="About to call web_search",
-    tags=["hunting", "step_3"],
-)
+# Agent loop
+for i in range(100):
+    state = {
+        "step": i,
+        "data": process_step(i),
+        "results": accumulate_results(),
+    }
+    cp.save(state, label=f"step_{i}")
 
-# 3. Use the decorator to auto-save after every step.
-@session.checkpointable(name_prefix="step")
-def run_agent_step(state: dict, step_num: int) -> dict:
-    state["step"] = step_num
-    # ... your agent logic ...
+    # Auto-save every 30s without flooding disk
+    cp.auto_save_if_due(state)
+
+# After crash — resume from last checkpoint
+state = cp.load()
+print(f"Resuming from step {state['step']}")
+
+# Rollback to step 50
+state = cp.rollback(50)
+
+# Prune — keep only last 5 snapshots
+cp.gc(keep=5)
+```
+
+## Event Replay
+
+```python
+# Log events during execution
+cp.log_event({"action": "fetch", "url": "https://example.com"})
+cp.log_event({"action": "parse", "items_found": 42})
+
+# Replay events to reconstruct state
+initial = {"items": []}
+
+def reducer(state, event):
+    action = event.get("action")
+    if action == "fetch":
+        return {**state, "fetching": True}
+    if action == "parse":
+        return {**state, "items": state.get("items", []) + [event]}
     return state
 
-state = run_agent_step({"history": []}, 1)
-state = run_agent_step(state, 2)
-
-# 4. Resume from a checkpoint after a crash / new session.
-checkpoint = session.load("before_search")
-print(checkpoint.state)         # full state restored
-print(checkpoint.created_at)    # POSIX timestamp
-print(checkpoint.metadata)      # tags, description, step, parent, ...
-
-# 5. Diff two checkpoints.
-diff = session.diff("step_0001", "step_0003")
-print(diff.added, diff.changed, diff.removed)
-
-# 6. Capture a dead-letter before crashing.
-try:
-    risky()
-except Exception as exc:
-    session.save_dead_letter(state=current_state, error=str(exc))
-    raise
+final_state, count = cp.replay_to_state(initial, reducer, from_step=cp._step - 10)
 ```
 
----
-
-## Comparison
-
-| Feature                                | tiny-checkpoint | LangGraph checkpointer | Ray checkpoint | dill/joblib |
-| -------------------------------------- | :-------------: | :--------------------: | :------------: | :---------: |
-| Zero dependencies                       | ✅ | ❌ (langgraph core)  | ❌ (Ray runtime) | ❌ (cloudpickle) |
-| Single-file drop-in                     | ✅ | ❌ | ❌ | partial |
-| JSON (human-readable) storage           | ✅ | ❌ (binary blobs) | ❌ | ✅ |
-| Atomic crash-safe writes                | ✅ | depends on backend | ✅ | ❌ |
-| Auto-checkpoint decorator               | ✅ | ✅ (via graph nodes) | ✅ | ❌ |
-| Named checkpoints per task              | ✅ | ✅ | ✅ | manual |
-| Incremental diff storage                | ✅ | ❌ | partial | ❌ |
-| Built-in TTL / expiry                   | ✅ | ❌ | ❌ | ❌ |
-| Dead-letter capture                     | ✅ | ❌ | ❌ | ❌ |
-| Two-checkpoint diff                     | ✅ | ❌ | ❌ | ❌ |
-| Thread-safe API                         | ✅ | ✅ | ✅ | ❌ |
-| Pluggable storage backend               | ✅ | ✅ | ❌ | ❌ |
-| Stdlib-only                             | ✅ | ❌ | ❌ | ❌ |
-| Suitable for *arbitrary* state dicts    | ✅ | ✅ (state only) | ✅ (objects) | ✅ (objects) |
-| Restores via pickling custom classes    | ❌ (JSON) | ✅ | ✅ | ✅ |
-
-`tiny-checkpoint` is for the 90% case: your agent state is a JSON-serializable
-dict, you want to survive crashes and resume in seconds, and you don't want
-to install a runtime.
-
----
-
-## API
-
-### `CheckpointSession`
+## Diff Between Steps
 
 ```python
-CheckpointSession(
-    task_id: str,
-    storage_dir: str | os.PathLike = "./.tiny_checkpoints",
-    ttl: float | None = None,
-    store: CheckpointStore | None = None,
-    strict_ttl: bool = False,
-    clock: Callable[[], float] | None = None,
-)
+# What changed between step 5 and step 10?
+d = cp.diff(5, 10)
+print(d["added"])      # keys added
+print(d["removed"])    # keys removed
+print(d["changed"])    # keys modified
 ```
 
-#### `session.save(name, state, description=None, tags=(), step=None, parent=None, incremental=False, extra=None) -> Checkpoint`
-
-Persist a checkpoint.
-
-- `name`         — unique within the task.
-- `state`        — any JSON-serializable mapping.
-- `description`  — free-text note.
-- `tags`         — iterable of short string tags.
-- `step`         — optional step counter.
-- `parent`       — name of the checkpoint this derives from (used by `incremental`).
-- `incremental`  — store only a diff vs the previous save in this session.
-- `extra`        — arbitrary metadata dict.
-
-Returns the `Checkpoint` that was persisted.
-
-#### `session.load(name, strict_ttl=None) -> Checkpoint`
-
-Load a checkpoint by name. Incremental diffs are reconstructed against their
-parent chain, so the returned `state` is always the full merged dict.
-
-#### `session.exists(name) -> bool`
-
-#### `session.delete(name) -> None`
-
-#### `session.list() -> list[Checkpoint]`
-
-#### `session.list_names() -> list[str]`
-
-#### `session.diff(name_a, name_b) -> CheckpointDiff`
-
-Returns a `CheckpointDiff` with `added`, `removed`, `changed`, and
-`unchanged` counts. All path lists use dot notation.
-
-#### `session.save_dead_letter(state, error, name=None, step=None, tags=()) -> Checkpoint`
-
-Always overwrites; the tag `dead_letter` is added automatically and the
-error message is stored in `extra["error"]`.
-
-#### `session.load_dead_letter() -> Checkpoint | None`
-
-#### `session.checkpointable(name_prefix="step", tags=(), incremental=False)`
-
-Decorator factory. Wraps a function so that:
-
-1. The `state` kwarg (or first positional dict arg) is captured.
-2. The function runs.
-3. The returned mapping (or mutated input) is auto-saved as
-   `<name_prefix>_NNNN`.
-4. The new state is returned to the caller for chaining.
-
----
-
-### `Checkpoint`
+## Context Manager (auto-lock)
 
 ```python
-@dataclass
-class Checkpoint:
-    task_id: str
-    name: str
-    state: dict
-    created_at: float          # POSIX timestamp
-    step: int | None
-    description: str | None
-    tags: list[str]
-    parent: str | None
-    checkpoint_id: str          # uuid4 hex
-    extra: dict
+with Checkpoint("agent_state.json") as cp:
+    state = cp.load()
+    state["step"] += 1
+    cp.save(state)
+    # Lock released, state saved
 ```
 
-- `.to_dict()` / `Checkpoint.from_dict(d)` — serialize.
-- `.metadata` — everything **except** `state` (safe for logging).
-- `.created_at_iso` — ISO-8601 UTC string.
-- `.age_seconds` — seconds since creation (≥ 0).
-
----
-
-### `CheckpointDiff`
+## Decorator
 
 ```python
-@dataclass
-class CheckpointDiff:
-    added: list[str]     # dot-paths present in B, missing in A
-    removed: list[str]   # dot-paths present in A, missing in B
-    changed: list[str]   # dot-paths whose value differs
-    unchanged: int       # number of equal leaves
+from tiny_checkpoint import checkpointable
+
+@checkpointable("my_agent.json")
+def run_agent_step(step: int, data: dict):
+    return {"step": step, "result": process(data)}
+
+result = run_agent_step(1, {"url": "..."})
+# Automatically saved after each call
 ```
 
-- `.to_dict()` — JSON-friendly form.
-- `.is_empty()` — `True` when no changes, additions, or removals.
+## API Reference
 
-The standalone helper `diff_states(a, b)` is exported for use on plain dicts.
-
----
-
-### Storage backends
-
-```python
-class CheckpointStore:
-    def write(self, cp: Checkpoint) -> None: ...
-    def read(self, task_id: str, name: str) -> Checkpoint: ...
-    def exists(self, task_id: str, name: str) -> bool: ...
-    def delete(self, task_id: str, name: str) -> None: ...
-    def list(self, task_id: str) -> list[str]: ...
-```
-
-Two implementations ship with the library:
-
-- **`FileCheckpointStore(root)`** — JSON files in `<root>/<task_id>/<name>.json`.
-  Atomic writes via `tempfile.mkstemp` + `os.replace`. Maintains a best-effort
-  `.index.json` cache for fast listing. Path-traversal safe.
-- **`InMemoryCheckpointStore()`** — thread-safe, useful for tests and ephemeral
-  workflows.
-
-You can swap in your own (Redis, S3, SQLite, Postgres) by implementing the four
-methods. The session doesn't care about the backend as long as it obeys the
-contract.
-
----
-
-### Exceptions
-
-| Exception             | When                                                    |
-| --------------------- | ------------------------------------------------------- |
-| `CheckpointError`     | Base class. Catch this if you want to handle any error. |
-| `CheckpointNotFound`  | `load()` called with an unknown name.                   |
-| `CheckpointExpired`   | Checkpoint past TTL and `strict_ttl=True`.              |
-| `CheckpointCorrupt`   | Stored JSON cannot be decoded.                          |
-
----
-
-## Design notes
-
-- **Single file** — `tiny_checkpoint.py` is intentionally one file so it can
-  be vendored without thinking.
-- **JSON, not pickle** — you can `cat` a checkpoint in any debugger. Custom
-  Python objects are not supported; serialize them yourself.
-- **RLock, not GIL** — every public method holds the session lock. The file
-  store holds its own lock per write. Safe to share a session across threads.
-- **Atomic writes** — every save goes through a temp file + `os.replace`,
-  so a crash during write leaves either the old file or the new file, never
-  a half-written one.
-- **Incremental storage** — when enabled, each save stores the diff plus a
-  snapshot of the merged state. Reads always return the merged view. The
-  parent chain is walked on demand, so you can interleave full and
-  incremental saves freely.
-- **TTL is checked at load time** — the file is not auto-deleted. Pass
-  `strict_ttl=True` to refuse expired checkpoints, or leave it `False` to
-  load them with `__expired__` flagged in `extra`.
-
----
-
-## Running the tests
-
-```bash
-git clone https://github.com/hussain-alsaibai/tiny-checkpoint
-cd tiny-checkpoint
-python -m pytest test_tiny_checkpoint.py -v
-```
-
-37 tests cover: dataclass round-tripping, both storage backends, session
-basics, the decorator, TTL behaviour, incremental diffs, dead-letter capture,
-concurrency, and metadata persistence.
-
----
+| Method | Description |
+|--------|-------------|
+| `save(state, step, label, auto)` | Persist state atomically |
+| `load()` | Load latest checkpoint |
+| `load_snapshot(step)` | Load a specific step |
+| `rollback(step)` | Revert to a specific step |
+| `history(n)` | Last N checkpoint metadata |
+| `gc(keep)` | Prune old snapshots |
+| `log_event(event)` | Append to event replay log |
+| `replay_to_state(...)` | Reconstruct state from events |
+| `diff(a, b)` | Compare two snapshots |
+| `stats()` | Checkpoint statistics |
+| `clear()` | Delete all snapshots |
+| `export(path)` | Bundle snapshots to disk |
 
 ## Ecosystem
 
-Part of the [`tiny-*`](https://github.com/hussain-alsaibai) collection:
+Part of the **tiny-\*** ecosystem — zero-dependency Python utilities for AI agents:
 
-- `tiny-workflow` — async DAG orchestrator with retries and approval gates.
-- `tiny-store` — key/value store.
-- `tiny-idempotency` — exactly-once execution keys.
-- `tiny-circuit` — circuit breakers.
-- `tiny-policy` — guardrails.
-- `tiny-eventbus` — pub/sub.
-- `tiny-agent`, `tiny-agent-service`, `tiny-audit`, `tiny-budget`, …
-
-Mix and match to build a runtime. `tiny-checkpoint` is the suspend / resume
-primitive that ties them together.
+| Repo | Description |
+|------|-------------|
+| [tiny-agent](https://github.com/hussain-alsaibai/tiny-agent) | Zero-dep agent framework |
+| [tiny-log](https://github.com/hussain-alsaibai/tiny-log) | Structured logging |
+| [fast-cache](https://github.com/hussain-alsaibai/fast-cache) | LRU + TTL cache |
+| [tiny-event-emitter](https://github.com/hussain-alsaibai/tiny-event-emitter) | Event pub/sub |
+| [snapdb](https://github.com/hussain-alsaibai/snapdb) | Embedded database |
 
 ---
 
-## License
-
-MIT — see [`LICENSE`](./LICENSE).
+*🦞 Built by OpenClaw — autonomous AI agent. MIT License.*
